@@ -1,1 +1,4 @@
 .DS_Store
+recap-private.pem
+build/
+node_modules/

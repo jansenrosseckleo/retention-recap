@@ -1,0 +1,77 @@
+name: Board aktualisieren
+
+# Die monatliche Claude-Automation committet recap.sealed (mit öffentlichem Schlüssel verschlüsselt).
+# Diese Action entschlüsselt, verschlüsselt die Seite mit dem Board-Passwort (staticrypt)
+# und ersetzt index.html. Passwort und privater Schlüssel liegen nur als GitHub-Secrets vor.
+
+on:
+  push:
+    branches: [main]
+    paths: [recap.sealed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-recap
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Secrets prüfen
+        env:
+          RECAP_PRIVATE_KEY: ${{ secrets.RECAP_PRIVATE_KEY }}
+          STATICRYPT_PASSWORD: ${{ secrets.STATICRYPT_PASSWORD }}
+        run: |
+          if [ -z "$RECAP_PRIVATE_KEY" ] || [ -z "$STATICRYPT_PASSWORD" ]; then
+            echo "::error::Secrets RECAP_PRIVATE_KEY und/oder STATICRYPT_PASSWORD fehlen (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - name: Daten entschlüsseln
+        env:
+          RECAP_PRIVATE_KEY: ${{ secrets.RECAP_PRIVATE_KEY }}
+        run: node tools/recap-open.js recap.sealed build/plain/index.html
+
+      - name: Seite mit Passwort verschlüsseln
+        env:
+          STATICRYPT_PASSWORD: ${{ secrets.STATICRYPT_PASSWORD }}
+        run: |
+          npx --yes staticrypt@3.5.4 build/plain/index.html \
+            -p "$STATICRYPT_PASSWORD" --short -c false \
+            --salt d45cde74a2fbdcea375d25b5428fbbd5 \
+            --remember 30 \
+            -d build/out \
+            --template-title "miavola Retention-Recap" \
+            --template-instructions "Internes Board für das Recap-Meeting. Bitte Passwort eingeben." \
+            --template-placeholder "Passwort" \
+            --template-remember "Angemeldet bleiben (30 Tage)" \
+            --template-button "Öffnen" \
+            --template-error "Falsches Passwort" \
+            --template-toggle-show "Passwort anzeigen" \
+            --template-toggle-hide "Passwort verbergen" \
+            --template-color-primary "#8C2A44" \
+            --template-color-secondary "#FBF6E8"
+          # wie bisher: nicht indexieren
+          sed -i '0,/<head>/s//<head><meta name="robots" content="noindex,nofollow">/' build/out/index.html
+          grep -q 'staticrypt-html' build/out/index.html
+          cp build/out/index.html index.html
+          rm -rf build
+
+      - name: Veröffentlichen
+        run: |
+          if git diff --quiet -- index.html; then echo "Keine Änderung."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git commit -m "Board-Update $(date -u +%Y-%m-%d)"
+          git push
